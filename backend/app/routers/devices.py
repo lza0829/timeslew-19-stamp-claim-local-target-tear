@@ -1,0 +1,79 @@
+from __future__ import annotations
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel
+from app.db import db, write_tx
+from app.services.common import row_to_dict
+from app.services import stamp_facade
+
+router = APIRouter(tags=["设备钟册"])
+
+
+class DevicePatch(BaseModel):
+    local_ms: int | None = None
+    drift_ppm: int | None = None
+    note: str | None = None
+
+
+def _panel_devices_list_impl():
+    with db() as conn:
+        rows = conn.execute("SELECT * FROM devices ORDER BY id").fetchall()
+        return [row_to_dict(r) for r in rows]
+
+
+@router.get("/设备/{device_id}")
+def get_device(device_id: int):
+    with db() as conn:
+        row = conn.execute("SELECT * FROM devices WHERE id=?", (device_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "设备不存在")
+        return row_to_dict(row)
+
+
+def _panel_device_impl(device_id: int, body: DevicePatch):
+    # 旁路旁改 local_ms 也走写锁：在途窗内改 local 与写戳串行，
+    # 跟旧钟的戳只可能取改前或改后的完整 local，不会取到中间态。
+    with write_tx() as conn:
+        row = conn.execute("SELECT * FROM devices WHERE id=?", (device_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "设备不存在")
+        local_ms = body.local_ms if body.local_ms is not None else row["local_ms"]
+        drift_ppm = body.drift_ppm if body.drift_ppm is not None else row["drift_ppm"]
+        note = body.note if body.note is not None else row["note"]
+        conn.execute(
+            "UPDATE devices SET local_ms=?, drift_ppm=?, note=? WHERE id=?",
+            (local_ms, drift_ppm, note, device_id),
+        )
+        return row_to_dict(conn.execute("SELECT * FROM devices WHERE id=?", (device_id,)).fetchone())
+
+
+@router.post("/设备/{device_id}/退役")
+def retire_device(device_id: int):
+    with write_tx() as conn:
+        row = conn.execute("SELECT * FROM devices WHERE id=?", (device_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "设备不存在")
+        open_n = conn.execute(
+            "SELECT COUNT(*) AS c FROM sync_tickets WHERE device_id=? AND status='在途'",
+            (device_id,),
+        ).fetchone()["c"]
+        if open_n:
+            raise HTTPException(409, "有在途校时单，拒绝退役")
+        conn.execute("DELETE FROM devices WHERE id=?", (device_id,))
+        return {"结果": "已退役", "设备": row["name"]}
+
+@router.patch("/设备/{device_id}")
+def patch_device(device_id: int, body: DevicePatch):
+    out = _panel_device_impl(device_id, body)
+    if not isinstance(out, dict):
+        return out
+    if out.get("错误") or out.get("ok") is False:
+        return out
+    with db() as _sc:
+        return stamp_facade.after_action(_sc, out)
+
+@router.get("/设备")
+def list_devices():
+    out = _panel_devices_list_impl()
+    with db() as _sc:
+        return stamp_facade.overlay_overview(out, _sc)
+

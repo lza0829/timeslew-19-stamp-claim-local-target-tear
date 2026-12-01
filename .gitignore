@@ -1,0 +1,16 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+backend/data/
+data/
+*.db
+*.db-wal
+*.db-shm
+
+# Node / 前端
+node_modules/
+dist/
+
+# 本地临时
+/tmp/

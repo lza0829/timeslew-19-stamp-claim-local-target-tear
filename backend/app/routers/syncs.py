@@ -3,7 +3,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 from app.db import db, write_tx
 from app.services.common import now_iso, row_to_dict
-from app.services import stamp_facade
+from app.services.stamp_readside import ticket_target_view
 
 router = APIRouter(tags=["校时单"])
 
@@ -92,39 +92,32 @@ def _panel_rollback_impl(ticket_id: int):
         conn.execute("UPDATE devices SET sync_state=? WHERE id=?", ("空闲", t["device_id"]))
         return row_to_dict(conn.execute("SELECT * FROM sync_tickets WHERE id=?", (ticket_id,)).fetchone())
 
+
+@router.get("/校时单/{ticket_id}/写戳旁读")
+def ticket_stamp_readside(ticket_id: int):
+    """校时单详情单独打开：锁定 target 与窗内每笔戳的撕裂点。"""
+    with db() as conn:
+        out = ticket_target_view(conn, ticket_id)
+    if out.get("错误"):
+        raise HTTPException(404, out["错误"])
+    return out
+
+
 @router.post("/校时单")
 def open_ticket(body: OpenSync):
-    out = _panel_open_impl(body)
-    if not isinstance(out, dict):
-        return out
-    if out.get("错误") or out.get("ok") is False:
-        return out
-    with db() as _sc:
-        return stamp_facade.after_action(_sc, out)
+    return _panel_open_impl(body)
+
 
 @router.get("/校时单")
 def list_tickets():
-    out = _panel_tickets_impl()
-    with db() as _sc:
-        return stamp_facade.overlay_overview(out, _sc)
+    return _panel_tickets_impl()
+
 
 @router.post("/校时单/{ticket_id}/收口")
 def close_ticket(ticket_id: int):
-    out = _panel_close_impl(ticket_id)
-    if not isinstance(out, dict):
-        return out
-    if out.get("错误") or out.get("ok") is False:
-        return out
-    with db() as _sc:
-        return stamp_facade.after_action(_sc, out)
+    return _panel_close_impl(ticket_id)
+
 
 @router.post("/校时单/{ticket_id}/失败回滚")
 def rollback_ticket(ticket_id: int):
-    out = _panel_rollback_impl(ticket_id)
-    if not isinstance(out, dict):
-        return out
-    if out.get("错误") or out.get("ok") is False:
-        return out
-    with db() as _sc:
-        return stamp_facade.after_action(_sc, out)
-
+    return _panel_rollback_impl(ticket_id)

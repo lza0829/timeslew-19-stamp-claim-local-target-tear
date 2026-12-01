@@ -3,7 +3,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from app.db import db, write_tx
 from app.services.common import row_to_dict
-from app.services import stamp_facade
+from app.services.stamp_readside import device_local_view
 
 router = APIRouter(tags=["设备钟册"])
 
@@ -18,15 +18,6 @@ def _panel_devices_list_impl():
     with db() as conn:
         rows = conn.execute("SELECT * FROM devices ORDER BY id").fetchall()
         return [row_to_dict(r) for r in rows]
-
-
-@router.get("/设备/{device_id}")
-def get_device(device_id: int):
-    with db() as conn:
-        row = conn.execute("SELECT * FROM devices WHERE id=?", (device_id,)).fetchone()
-        if not row:
-            raise HTTPException(404, "设备不存在")
-        return row_to_dict(row)
 
 
 def _panel_device_impl(device_id: int, body: DevicePatch):
@@ -46,6 +37,25 @@ def _panel_device_impl(device_id: int, body: DevicePatch):
         return row_to_dict(conn.execute("SELECT * FROM devices WHERE id=?", (device_id,)).fetchone())
 
 
+@router.get("/设备/{device_id}")
+def get_device(device_id: int):
+    with db() as conn:
+        row = conn.execute("SELECT * FROM devices WHERE id=?", (device_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "设备不存在")
+        return row_to_dict(row)
+
+
+@router.get("/设备/{device_id}/写戳旁读")
+def device_stamp_readside(device_id: int):
+    """设备 local 列单独打开：当前 local / 在途 target + 每笔戳对 local 的撕裂点。"""
+    with db() as conn:
+        out = device_local_view(conn, device_id)
+    if out.get("错误"):
+        raise HTTPException(404, out["错误"])
+    return out
+
+
 @router.post("/设备/{device_id}/退役")
 def retire_device(device_id: int):
     with write_tx() as conn:
@@ -61,19 +71,12 @@ def retire_device(device_id: int):
         conn.execute("DELETE FROM devices WHERE id=?", (device_id,))
         return {"结果": "已退役", "设备": row["name"]}
 
+
 @router.patch("/设备/{device_id}")
 def patch_device(device_id: int, body: DevicePatch):
-    out = _panel_device_impl(device_id, body)
-    if not isinstance(out, dict):
-        return out
-    if out.get("错误") or out.get("ok") is False:
-        return out
-    with db() as _sc:
-        return stamp_facade.after_action(_sc, out)
+    return _panel_device_impl(device_id, body)
+
 
 @router.get("/设备")
 def list_devices():
-    out = _panel_devices_list_impl()
-    with db() as _sc:
-        return stamp_facade.overlay_overview(out, _sc)
-
+    return _panel_devices_list_impl()

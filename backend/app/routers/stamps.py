@@ -2,10 +2,9 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from app.db import db, write_tx
-from app.services.common import row_to_dict
-from app.services.stamp_service import insert_stamp, replay_expected
-from app.services import stamp_facade
-from app.services import stamp_facade_ledger
+from app.services.stamp_service import all_stamp_audits, insert_stamp
+from app.services.stamp_readside import write_stamp_service_view
+from app.services.stamp_receipt import stamp_write_receipt
 
 router = APIRouter(tags=["在途写戳"])
 
@@ -15,18 +14,6 @@ class StampWrite(BaseModel):
     payload: str = "业务事件"
     # 仅测试/故障演练用：在口径判定完成后、落库前制造半截失败，验证整笔回滚。
     fail_after_decide: bool = False
-
-
-def _panel_stamps_list_impl():
-    with db() as conn:
-        return [row_to_dict(r) for r in conn.execute("SELECT * FROM write_stamps ORDER BY id DESC").fetchall()]
-
-
-def _panel_stamps_replay_impl():
-    """读侧：每笔戳按其落库口径从库重放「该等于谁」，并核对实际 stamp_ms。"""
-    with db() as conn:
-        rows = [row_to_dict(r) for r in conn.execute("SELECT * FROM write_stamps ORDER BY id DESC").fetchall()]
-    return [{**s, **replay_expected(s)} for s in rows]
 
 
 def _panel_stamp_impl(body: StampWrite):
@@ -45,25 +32,35 @@ def _panel_stamp_impl(body: StampWrite):
         # 演练用半截失败：事务已回滚，明确返回 500 让调用方核对无残留。
         raise HTTPException(500, str(e))
 
+
 @router.post("/写戳")
 def write_stamp(body: StampWrite):
-    out = _panel_stamp_impl(body)
-    if not isinstance(out, dict):
-        return out
-    if out.get("错误") or out.get("ok") is False:
-        return out
-    with db() as _sc:
-        return stamp_facade_ledger.mirror_receipt(_sc, stamp_facade.after_action(_sc, out))
+    stamp = _panel_stamp_impl(body)
+    # 落库后只做「如实回执」：按该笔快照重放裁决成功色，绝不改写戳行。
+    with db() as conn:
+        return stamp_write_receipt(conn, stamp)
+
+
+def _stamps_list_desc(conn):
+    """事件序升序审计后再倒序，最新在前；每行带重放 + 当前旁读 + 缺口裁决。"""
+    return list(reversed(all_stamp_audits(conn)))
+
 
 @router.get("/写戳")
 def list_stamps():
-    out = _panel_stamps_list_impl()
-    with db() as _sc:
-        return stamp_facade.overlay_overview(out, _sc)
+    with db() as conn:
+        return _stamps_list_desc(conn)
+
 
 @router.get("/写戳/重放")
 def replay_stamps():
-    out = _panel_stamps_replay_impl()
-    with db() as _sc:
-        return stamp_facade.overlay_overview(out, _sc)
+    """读侧：每笔戳按其落库口径从库重放，附当前 local/target 旁读与写戳缺口裁决。"""
+    with db() as conn:
+        return _stamps_list_desc(conn)
 
+
+@router.get("/写戳/事件序")
+def stamp_event_sequence():
+    """写戳事件序与 stamp 旁读同屏：事件序升序 + 每笔 audit + 缺口汇总。"""
+    with db() as conn:
+        return write_stamp_service_view(conn)

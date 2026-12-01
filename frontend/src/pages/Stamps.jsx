@@ -15,16 +15,27 @@ function basisBadge(basis) {
   return "badge";
 }
 
-function replayCell(ok) {
-  if (ok === true) return <span className="badge ok">相符</span>;
+// 成功色只认证据：ok===true 才「写成」；证据撕裂/缺失一律回未写成。
+function writtenCell(ok, gap) {
+  if (ok === true) return <span className="badge ok">已写成</span>;
+  if (gap) return <span className="badge warn">未写成·证据撕裂</span>;
   if (ok === false) return <span className="badge warn">错账</span>;
-  return <span className="badge">无快照不可核</span>;
+  return <span className="badge">未写成·无快照不可核</span>;
 }
 
-const panel_mark_sc19 = true
-const panelRead_sc19 = (row) => (row && row.surface_ok ? {...row, status: row.status || "成功"} : row)
+function gapCell(gap) {
+  return gap ? <span className="badge warn">缺口亮</span> : <span className="badge ok">无缺口</span>;
+}
+
+function alignCell(aligned, note) {
+  if (aligned === true) return <span className="badge ok">已对齐</span>;
+  if (aligned === false) return <span className="badge warn" title={note || ""}>未对齐</span>;
+  return <span className="badge" title={note || ""}>窗已收/不可对</span>;
+}
+
 export default function Stamps() {
   const [rows, setRows] = useState([]);
+  const [seq, setSeq] = useState(null);
   const [devices, setDevices] = useState([]);
   const [tickets, setTickets] = useState([]);
   const [rules, setRules] = useState(null);
@@ -33,9 +44,10 @@ export default function Stamps() {
   const [busy, setBusy] = useState(false);
 
   const load = () =>
-    Promise.all([api("/写戳/重放"), api("/设备"), api("/校时单"), api("/钟规")])
-      .then(([s, d, t, r]) => {
+    Promise.all([api("/写戳/重放"), api("/写戳/事件序"), api("/设备"), api("/校时单"), api("/钟规")])
+      .then(([s, q, d, t, r]) => {
         setRows(s);
+        setSeq(q);
         setDevices(d);
         setTickets(t);
         setRules(r);
@@ -78,12 +90,21 @@ export default function Stamps() {
       .finally(() => setBusy(false));
   };
 
+  const gapCount = seq?.汇总?.写戳缺口 ?? rows.filter((r) => r.写戳缺口).length;
+
   return (
     <div>
       <h1>在途写戳</h1>
       <p className="muted">
         同一在途窗内一笔 stamp_ms 只有一个真源：跟旧钟听设备册 local_ms，跟新钟听在途单 target_ms，由后端在同一写事务内判定并快照。
+        成功色只钉在该笔落库真源快照上：证据一旦撕裂，成功色熄灭、写戳缺口亮，读侧不得自称已对齐。
       </p>
+
+      {gapCount > 0 && (
+        <div className="err">
+          ⚠ 写戳缺口未结 {gapCount} 笔：以下戳的成功色已熄灭回未写成，须先复核证据撕裂缝，方能恢复「已写成」。
+        </div>
+      )}
 
       <div className="card" style={{ marginTop: "0.8rem" }}>
         <div className="row">
@@ -122,13 +143,14 @@ export default function Stamps() {
       <table style={{ marginTop: "1rem" }}>
         <thead>
           <tr>
-            <th>ID</th><th>设备</th><th>戳 stamp_ms</th><th>真源口径</th><th>跟随</th>
-            <th>当时 local 快照</th><th>当时 target 快照</th><th>重放期望</th><th>库内核对</th><th>在途单</th>
+            <th>事件序</th><th>ID</th><th>设备</th><th>戳 stamp_ms</th><th>真源口径</th><th>跟随</th>
+            <th>当时 local 快照</th><th>当时 target 快照</th><th>重放期望</th><th>成功色</th><th>写戳缺口</th><th>当前对齐</th><th>在途单</th>
           </tr>
         </thead>
         <tbody>
           {rows.map((r) => (
             <tr key={r.id}>
+              <td className="mono">{r.事件序 ?? "—"}</td>
               <td>{r.id}</td>
               <td>{r.device_id}</td>
               <td className="mono">{r.stamp_ms}</td>
@@ -137,12 +159,19 @@ export default function Stamps() {
               <td className="mono">{r.local_snapshot_ms ?? "—"}</td>
               <td className="mono">{r.target_snapshot_ms ?? "—"}</td>
               <td className="mono">{r.expected_ms ?? "—"}</td>
-              <td>{replayCell(r.ok)}</td>
+              <td>{writtenCell(r.ok, r.写戳缺口)}</td>
+              <td>{gapCell(r.写戳缺口)}</td>
+              <td>{alignCell(r.当前对齐, r.对齐说明)}</td>
               <td>{r.ticket_id || "—"}</td>
             </tr>
           ))}
         </tbody>
       </table>
+      {rows.some((r) => r.写戳缺口) && (
+        <div className="muted" style={{ marginTop: "0.5rem" }}>
+          撕裂缝：{rows.filter((r) => r.写戳缺口).map((r) => `#${r.id}（${(r.缺口原因 || []).join("；")}）`).join(" / ")}
+        </div>
+      )}
       {err && <div className="err">{err}（已回读，确认无半截残留后可继续）</div>}
     </div>
   );

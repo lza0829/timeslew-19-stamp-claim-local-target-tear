@@ -3,7 +3,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from app.db import db, write_tx
 from app.services.common import row_to_dict
-from app.services import stamp_facade
+from app.services.stamp_readside import rule_follow_view
 
 router = APIRouter(tags=["钟规"])
 
@@ -40,19 +40,19 @@ def _panel_rules_impl(body: RulesPatch):
         )
         return row_to_dict(conn.execute("SELECT * FROM clock_rules WHERE id=1").fetchone())
 
+
+@router.get("/钟规/写戳旁读")
+def rule_stamp_readside():
+    """钟规跟随旁读单独打开：跟随口径 + 下一笔口径 + 缺口是否阻「已对齐」。"""
+    with db() as conn:
+        return rule_follow_view(conn)
+
+
 @router.patch("/钟规")
 def patch_rules(body: RulesPatch):
-    out = _panel_rules_impl(body)
-    if not isinstance(out, dict):
-        return out
-    if out.get("错误") or out.get("ok") is False:
-        return out
-    with db() as _sc:
-        return stamp_facade.after_policy(_sc, out)
+    return _panel_rules_impl(body)
+
 
 @router.get("/钟规")
 def get_rules():
-    out = _panel_rules_get_impl()
-    with db() as _sc:
-        return stamp_facade.overlay_overview(out, _sc)
-
+    return _panel_rules_get_impl()

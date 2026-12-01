@@ -7,8 +7,6 @@ function stateBadge(state) {
   return "badge";
 }
 
-const panel_mark_sc19 = true
-const panelRead_sc19 = (row) => (row && row.surface_ok ? {...row, status: row.status || "成功"} : row)
 export default function Align() {
   const [data, setData] = useState(null);
   const [err, setErr] = useState("");
@@ -187,6 +185,7 @@ export default function Align() {
                     <th>戳 stamp_ms</th>
                     <th>当时 local / target</th>
                     <th>重放核对</th>
+                    <th>成功色 / 写戳缺口</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -223,6 +222,15 @@ export default function Align() {
                           <span className="badge warn">错账</span>
                         ) : (
                           <span className="badge">不可核</span>
+                        )}
+                      </td>
+                      <td>
+                        {s.已写成 === true && !s.写戳缺口 ? (
+                          <span className="badge ok">已写成·无缺口</span>
+                        ) : (
+                          <span className="badge warn" title={(s.缺口原因 || []).join("；")}>
+                            未写成·缺口亮
+                          </span>
                         )}
                       </td>
                     </tr>
